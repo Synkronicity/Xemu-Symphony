@@ -158,10 +158,62 @@ jobs:
           path: staging/xemu-x86_64.AppImage
           retention-days: 7
 
+  build-macos:
+    name: Build macOS (${{ matrix.arch }})
+    runs-on: macos-15
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [arm64, x86_64]
+
+    env:
+      HOMEBREW_NO_AUTO_UPDATE: 1
+      HOMEBREW_NO_INSTALL_CLEANUP: 1
+      CCACHE_DIR: ${{ github.workspace }}/xemu-ccache
+      CCACHE_MAXSIZE: 512M
+      LTO_CACHE_DIR: ${{ github.workspace }}/xemu-lto-cache
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          submodules: recursive
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install Dependencies
+        run: |
+          brew install ccache coreutils dylibbundler
+          pip install pyyaml requests
+
+      - name: Build macOS Binary (${{ matrix.arch }})
+        run: |
+          echo "PATH=/opt/homebrew/opt/ccache/libexec:$PATH" >> "$GITHUB_ENV"
+          mkdir -p "${CCACHE_DIR}" "${LTO_CACHE_DIR}"
+          ./build.sh -a ${{ matrix.arch }} -Db_lto=true -Db_lto_mode=thin -Db_thinlto_cache=true -Db_thinlto_cache_dir="${LTO_CACHE_DIR}"
+
+      - name: Ad-Hoc Sign & Package macOS Bundle
+        run: |
+          codesign --force --deep --sign - dist/xemu.app
+          pushd dist
+          zip -r ../xemu-macos-${{ matrix.arch }}-unsigned.zip *
+          popd
+
+      - name: Upload macOS Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: xemu-macos-${{ matrix.arch }}
+          path: xemu-macos-${{ matrix.arch }}-unsigned.zip
+          retention-days: 14
+
   publish:
     name: Publish Release Assets
     runs-on: ubuntu-latest
-    needs: [build-windows, build-linux]
+    needs: [build-windows, build-linux, build-macos]
     if: startsWith(github.ref, 'refs/tags/') || github.ref == 'refs/heads/master'
 
     steps:
@@ -186,6 +238,13 @@ jobs:
           name: xemu-linux
           path: release-bins/
 
+      - name: Download macOS Bundles
+        uses: actions/download-artifact@v4
+        with:
+          pattern: xemu-macos-*
+          merge-multiple: true
+          path: release-assets/
+
       - name: Publish to GitHub Releases
         uses: softprops/action-gh-release@v2
         with:
@@ -196,3 +255,4 @@ jobs:
           files: |
             release-bins/xemu-win64.exe
             release-bins/xemu-x86_64.AppImage
+            release-assets/xemu-macos-*.zip
