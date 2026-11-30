@@ -1,5 +1,5 @@
 {
-  "name": "Xemu Surround Development",
+  "name": "Xemu Symphony Development",
   "image": "mcr.microsoft.com/devcontainers/base:ubuntu-22.04",
   "hostRequirements": {
     "cpus": 4,

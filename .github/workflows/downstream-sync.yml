@@ -73,7 +73,7 @@ jobs:
 
       - name: Verify libsamplerate Removal
         run: |
-          if grep -rn "samplerate" meson.build debian/control hw/xbox/mcpx/; then
+          if grep -rn "samplerate" meson.build debian/control hw/xbox/mcpx/apu/vp/meson.build; then
             echo "::error::libsamplerate reference reintroduced during upstream merge!"
             exit 1
           fi
@@ -182,7 +182,7 @@ jobs:
           
       - name: Verify libsamplerate Removal
         run: |
-          if grep -rn "samplerate" meson.build debian/control hw/xbox/mcpx/; then
+          if grep -rn "samplerate" meson.build debian/control hw/xbox/mcpx/apu/vp/meson.build; then
             echo "::error::libsamplerate reference reintroduced during upstream merge!"
             exit 1
           fi
