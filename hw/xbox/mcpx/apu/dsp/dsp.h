@@ -87,6 +87,8 @@ struct DSPState {
     uint32_t horx;
     uint32_t hotx;
 
+    uint32_t hbar_idle_polls;
+
     bool is_gp;
 };
 

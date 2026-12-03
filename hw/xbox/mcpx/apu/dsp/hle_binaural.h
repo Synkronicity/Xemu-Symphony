@@ -230,8 +230,8 @@ static inline void hle_binaural_downmix_subframe(HleBinauralState *b,
         float lfe_out = binaural_onepole_step(&b->lfe_lpf, lfe, 0.0155f) * 0.45f;
 
         /* 5. Master Stereo Summation */
-        float out_l = fl_ipsi + fr_contra + fc_out + rl_ipsi + rr_contra + lfe_out;
-        float out_r = fr_ipsi + fl_contra + fc_out + rr_ipsi + rl_contra + lfe_out;
+        float out_l = (fl_ipsi + fr_contra + fc_out + rl_ipsi + rr_contra + lfe_out) * 0.78f;
+        float out_r = (fr_ipsi + fl_contra + fc_out + rr_ipsi + rl_contra + lfe_out) * 0.78f;
 
         out_stereo[i][0] = hle_float_to_s16_clamp(out_l);
         out_stereo[i][1] = hle_float_to_s16_clamp(out_r);
@@ -266,8 +266,8 @@ static inline void hle_prologic_ltrt_downmix_subframe(HleBinauralState *b,
         /* Dolby Surround Pro Logic: Lt = FL + 0.7071*C - 0.7071*Surround
          *                          Rt = FR + 0.7071*C + 0.7071*Surround
          */
-        float lt = fl + mono_center - surr;
-        float rt = fr + mono_center + surr;
+        float lt = (fl + mono_center - surr) * 0.70710678f;
+        float rt = (fr + mono_center + surr) * 0.70710678f;
 
         out_stereo[i][0] = hle_float_to_s16_clamp(lt);
         out_stereo[i][1] = hle_float_to_s16_clamp(rt);

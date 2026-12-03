@@ -77,6 +77,10 @@ struct dsp_core_s {
     uint32_t cycle_count;
     uint32_t spin_count;
     uint32_t last_spin_pc;
+    uint32_t last_hbar_poll_pc;
+    uint32_t last_hbar_poll_cycle;
+    uint32_t mem_write_gen;
+    uint32_t last_hbar_write_gen;
 
     /* DSP instruction Cycle counter */
     uint16_t instr_cycle;

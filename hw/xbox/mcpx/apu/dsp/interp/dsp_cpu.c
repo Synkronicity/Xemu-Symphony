@@ -402,6 +402,10 @@ void dsp56k_reset_cpu(dsp_core_t* dsp)
     dsp->cycle_count = 0;
     dsp->spin_count = 0;
     dsp->last_spin_pc = 0xFFFFFFFF;
+    dsp->last_hbar_poll_pc = 0xFFFFFFFF;
+    dsp->last_hbar_poll_cycle = 0;
+    dsp->mem_write_gen = 0;
+    dsp->last_hbar_write_gen = 0;
     if (dsp->opaque) {
         dsp_set_halt_requested((DSPState *)dsp->opaque, false);
     }
@@ -1029,6 +1033,8 @@ static void write_memory_raw(dsp_core_t* dsp, int space, uint32_t address, uint3
 {
     assert((value & 0xFF000000) == 0);
     assert((address & 0xFF000000) == 0);
+
+    dsp->mem_write_gen++;
 
     if (space == DSP_SPACE_X) {
         if (address >= DSP_PERIPH_BASE) {

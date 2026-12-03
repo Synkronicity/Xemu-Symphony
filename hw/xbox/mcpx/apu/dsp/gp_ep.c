@@ -707,7 +707,8 @@ void mcpx_apu_dsp_frame(MCPXAPUState *d, float mixbins[NUM_MIXBINS][NUM_SAMPLES_
         for (int i = 0; i < NUM_SAMPLES_PER_FRAME; i++) {
             for (int b = 0; b < 6; b++) {
                 if (b < 2 && gp_modified_bin[b] && gp_has_audio[b]) {
-                    float gp_fx = gp_ch[b][i] - mixbins[b][i];
+                    float dry_ref = int24_to_float(orig_mixbuf[b][i]);
+                    float gp_fx = clampf(gp_ch[b][i] - dry_ref, -1.0f, 1.0f);
                     ch6[i][b] = mixbins[b][i] + GP_LLE_FX_GAIN * gp_fx;
                 } else {
                     ch6[i][b] = mixbins[b][i];
@@ -734,7 +735,7 @@ void mcpx_apu_dsp_frame(MCPXAPUState *d, float mixbins[NUM_MIXBINS][NUM_SAMPLES_
 
     /* Unify 3D HRTF Submix Accumulation across both LLE and HLE modes */
     static const int corner_to_ch6[4] = { 0, 4, 1, 5 }; /* 0=FL, 1=RL, 2=FR, 3=RR */
-    float submix_gain = (lle_dsp && gp_ran) ? (1.0f - GP_LLE_FX_GAIN) : 1.0f;
+    float front_submix_gain = (lle_dsp && gp_ran) ? (1.0f - GP_LLE_FX_GAIN) : 1.0f;
     for (int k = 0; k < 4; k++) {
         uint8_t sb = d->vp.hrtf_submix[k] & 0x1F;
         if (sb >= 6 && sb < 31) {
@@ -745,6 +746,7 @@ void mcpx_apu_dsp_frame(MCPXAPUState *d, float mixbins[NUM_MIXBINS][NUM_SAMPLES_
                 continue;
             }
             int ch = corner_to_ch6[k];
+            float submix_gain = (ch < 2) ? front_submix_gain : 1.0f;
             for (int i = 0; i < NUM_SAMPLES_PER_FRAME; i++) {
                 ch6[i][ch] += submix_gain * mixbins[sb][i];
             }

@@ -65,10 +65,35 @@ static uint32_t read_peripheral(DSPState *dsp, uint32_t address)
         break;
     case DSP_REG_PERIPH_HBAR: /* 0xFFFFC5 */
         v = (dsp->hbar & ~0x86) | (dsp->interrupts & 0x06) | (dsp->dma.eol ? INTERRUPT_DMA_EOL : 0);
+        if (dsp->c_core) {
+            dsp_core_t *core = dsp->c_core;
+            uint32_t now_cyc = core->cycle_count;
+            uint32_t delta_cyc = (now_cyc >= core->last_hbar_poll_cycle)
+                                     ? (now_cyc - core->last_hbar_poll_cycle)
+                                     : 0;
+            if ((v & 0x86) == 0 && (dsp->interrupts & 0x0F) == 0 &&
+                !dsp->dma.eol &&
+                core->pc == core->last_hbar_poll_pc &&
+                core->mem_write_gen == core->last_hbar_write_gen &&
+                delta_cyc > 0 && delta_cyc <= 64 &&
+                dsp_dma_read(&dsp->dma, DMA_CONTROL) == 0) {
+                dsp->hbar_idle_polls++;
+                if (dsp->hbar_idle_polls >= 16) {
+                    dsp_set_halt_requested(dsp, true);
+                    dsp->hbar_idle_polls = 0;
+                }
+            } else {
+                dsp->hbar_idle_polls = 0;
+            }
+            core->last_hbar_poll_pc = core->pc;
+            core->last_hbar_poll_cycle = now_cyc;
+            core->last_hbar_write_gen = core->mem_write_gen;
+        }
         break;
     case DSP_REG_PERIPH_HORX: /* 0xFFFFC6 */
         v = dsp->horx;
         dsp->hsr &= ~DSP_HSR_HRDF;
+        dsp->hbar_idle_polls = 0;
         break;
     case DSP_REG_PERIPH_HOTX: /* 0xFFFFC7 */
         v = dsp->hotx;
@@ -85,6 +110,9 @@ static uint32_t read_peripheral(DSPState *dsp, uint32_t address)
         break;
     case 0xFFFFD6:
         v = dsp_dma_read(&dsp->dma, DMA_CONTROL);
+        if (v != 0) {
+            dsp->hbar_idle_polls = 0;
+        }
         break;
     case 0xFFFFD7:
         v = dsp_dma_read(&dsp->dma, DMA_CONFIGURATION);
@@ -109,6 +137,8 @@ static uint32_t read_peripheral(DSPState *dsp, uint32_t address)
 
 static void write_peripheral(DSPState *dsp, uint32_t address, uint32_t value)
 {
+    dsp->hbar_idle_polls = 0;
+
     switch (address) {
     case DSP_REG_PERIPH_HCR: /* 0xFFFFC2 */
         dsp->hcr = value & 0x00FFFFFF;
@@ -179,6 +209,7 @@ static void c_write_peripheral(dsp_core_t *core, uint32_t address,
 
 static void dsp_start_frame_impl(DSPState *dsp)
 {
+    dsp->hbar_idle_polls = 0;
     dsp->interrupts |= INTERRUPT_START_FRAME;
     dsp->hsr |= DSP_HSR_HRDF;
     if (dsp->hcr & DSP_HCR_HRIE) {
@@ -191,6 +222,7 @@ static void dsp_start_frame_impl(DSPState *dsp)
 
 void dsp_host_write_horx(DSPState *dsp, uint32_t value)
 {
+    dsp->hbar_idle_polls = 0;
     dsp->horx = value & 0x00FFFFFF;
     dsp->hsr |= DSP_HSR_HRDF;
 }
@@ -258,6 +290,7 @@ void dsp_reset(DSPState *dsp)
     dsp->hotx = 0;
     dsp->interrupts = 0;
     dsp->save_cycles = 0;
+    dsp->hbar_idle_polls = 0;
     dsp56k_reset_cpu(dsp->c_core);
 }
 
@@ -270,6 +303,7 @@ void dsp_run(DSPState *dsp, int cycles)
 {
     dsp_core_t *core = dsp->c_core;
 
+    core->is_idle = false;
     dsp->save_cycles += cycles;
 
     if (dsp->save_cycles <= 0) {
@@ -581,6 +615,12 @@ void dsp_sync_from_vm(DSPState *dsp)
     memcpy(core->interrupt_ipl, vm->interrupt_ipl, sizeof(core->interrupt_ipl));
     memcpy(core->interrupt_is_pending, vm->interrupt_is_pending,
            sizeof(core->interrupt_is_pending));
+
+    dsp->hbar_idle_polls = 0;
+    core->last_hbar_poll_pc = 0xFFFFFFFF;
+    core->last_hbar_poll_cycle = 0;
+    core->mem_write_gen = 0;
+    core->last_hbar_write_gen = 0;
 
     memset(core->predecode_table, 0, sizeof(core->predecode_table));
 }

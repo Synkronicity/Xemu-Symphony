@@ -163,11 +163,21 @@ static bool is_voice_locked(MCPXAPUState *d, uint16_t v)
     return (qatomic_read(&d->vp.voice_locked[v / 64]) & mask) != 0;
 }
 
+static inline float hrir_minifloat_to_float(uint8_t raw)
+{
+    uint32_t e = (raw >> 4) & 0x7u;
+    uint32_t m = raw & 0xFu;
+    uint32_t mag = e ? ((16u + m) << (e - 1u)) : m;
+    float f = (float)mag / 2048.0f;
+    return (raw & 0x80u) ? -f : f;
+}
+
 static void set_hrir_coeff_tar(MCPXAPUState *d, int channel, int coeff_idx,
-                               int8_t value)
+                               uint8_t value)
 {
     int entry = d->vp.hrtf.current_entry;
-    d->vp.hrtf.entries[entry].hrir[channel][coeff_idx] = int8_to_float(value);
+    d->vp.hrtf.entries[entry].hrir[channel][coeff_idx] =
+        hrir_minifloat_to_float(value);
 }
 
 static void fe_method(MCPXAPUState *d, uint32_t method, uint32_t argument)
@@ -423,10 +433,10 @@ static void fe_method(MCPXAPUState *d, uint32_t method, uint32_t argument)
     case NV1BA0_PIO_SET_HRIR ... NV1BA0_PIO_SET_HRIR_X - 1: {
         assert(d->vp.hrtf.current_entry < HRTF_ENTRY_COUNT);
         slot = (method - NV1BA0_PIO_SET_HRIR) / 4;
-        int8_t left0 = GET_MASK(argument, NV1BA0_PIO_SET_HRIR_LEFT0);
-        int8_t right0 = GET_MASK(argument, NV1BA0_PIO_SET_HRIR_RIGHT0);
-        int8_t left1 = GET_MASK(argument, NV1BA0_PIO_SET_HRIR_LEFT1);
-        int8_t right1 = GET_MASK(argument, NV1BA0_PIO_SET_HRIR_RIGHT1);
+        uint8_t left0 = GET_MASK(argument, NV1BA0_PIO_SET_HRIR_LEFT0);
+        uint8_t right0 = GET_MASK(argument, NV1BA0_PIO_SET_HRIR_RIGHT0);
+        uint8_t left1 = GET_MASK(argument, NV1BA0_PIO_SET_HRIR_LEFT1);
+        uint8_t right1 = GET_MASK(argument, NV1BA0_PIO_SET_HRIR_RIGHT1);
         int coeff_idx = slot * 2;
         set_hrir_coeff_tar(d, 0, coeff_idx, left0);
         set_hrir_coeff_tar(d, 1, coeff_idx, right0);
@@ -437,8 +447,8 @@ static void fe_method(MCPXAPUState *d, uint32_t method, uint32_t argument)
     }
     case NV1BA0_PIO_SET_HRIR_X: {
         assert(d->vp.hrtf.current_entry < HRTF_ENTRY_COUNT);
-        int8_t left30 = GET_MASK(argument, NV1BA0_PIO_SET_HRIR_X_LEFT30);
-        int8_t right30 = GET_MASK(argument, NV1BA0_PIO_SET_HRIR_X_RIGHT30);
+        uint8_t left30 = GET_MASK(argument, NV1BA0_PIO_SET_HRIR_X_LEFT30);
+        uint8_t right30 = GET_MASK(argument, NV1BA0_PIO_SET_HRIR_X_RIGHT30);
         int16_t itd = GET_MASK(argument, NV1BA0_PIO_SET_HRIR_X_ITD);
         set_hrir_coeff_tar(d, 0, 30, left30);
         set_hrir_coeff_tar(d, 1, 30, right30);
@@ -1309,9 +1319,20 @@ static void get_multipass_samples(MCPXAPUState *d,
                                 NV_PAVS_VOICE_CFG_FMT_MULTIPASS_BIN);
     dbg->multipass_bin = mp_bin;
 
+    uint32_t fmt_headroom = 0;
+#ifdef NV_PAVS_VOICE_CFG_FMT_HEADROOM
+    fmt_headroom = voice_get_mask(d, v, NV_PAVS_VOICE_CFG_FMT,
+                                  NV_PAVS_VOICE_CFG_FMT_HEADROOM);
+#elif defined(NV_PAVS_VOICE_CFG_FMT_GAIN)
+    fmt_headroom = voice_get_mask(d, v, NV_PAVS_VOICE_CFG_FMT,
+                                  NV_PAVS_VOICE_CFG_FMT_GAIN);
+#endif
+    float mp_scale = (float)(1u << (fmt_headroom & 7u));
+
     for (int i = 0; i < NUM_SAMPLES_PER_FRAME; i++) {
-        samples[i][0] = mixbins[mp_bin][i];
-        samples[i][1] = mixbins[mp_bin][i];
+        float s = mixbins[mp_bin][i] * mp_scale;
+        samples[i][0] = s;
+        samples[i][1] = s;
     }
 
     // DirectSound sets clear mix to true
@@ -1418,13 +1439,13 @@ static void voice_process(MCPXAPUState *d,
     bin[7] = voice_get_mask(d, v, NV_PAVS_VOICE_CFG_FMT,
                             NV_PAVS_VOICE_CFG_FMT_V7BIN);
 
+    bool is_3d = allow_3d && (v < MCPX_HW_MAX_3D_VOICES) && !stereo;
     uint16_t hrtf_handle = HRTF_NULL_HANDLE;
-    if (allow_3d && v < MCPX_HW_MAX_3D_VOICES) {
+    if (is_3d) {
         hrtf_handle = voice_get_mask(d, v, NV_PAVS_VOICE_CFG_HRTF_TARGET,
                                      NV_PAVS_VOICE_CFG_HRTF_TARGET_HANDLE);
     }
-    bool use_hrtf = allow_3d && (v < MCPX_HW_MAX_3D_VOICES) && !stereo &&
-                    (hrtf_handle != HRTF_NULL_HANDLE);
+    bool use_hrtf = is_3d && (hrtf_handle != HRTF_NULL_HANDLE);
 
     if (use_hrtf) {
         bin[0] = d->vp.hrtf_submix[0];
@@ -1506,21 +1527,30 @@ static void voice_process(MCPXAPUState *d,
         }
     }
 
+    float hrtf_ears[NUM_SAMPLES_PER_FRAME][2] = { 0 };
     if (use_hrtf) {
-        hrtf_filter_process(&d->vp.filters[v].hrtf, samples, samples);
+        hrtf_filter_process(&d->vp.filters[v].hrtf, samples, hrtf_ears);
     }
 
     // FIXME: ParaEQ
 
     for (int b = 0; b < 8; b++) {
-        float g = ea_value;
-        float hr = (use_hrtf && (b < 4))
-                       ? (float)(1 << d->vp.hrtf_headroom)
-                       : (float)(1 << d->vp.submix_headroom[bin[b]]);
-        g *= attenuate(vol[b]) / hr;
-        unsigned int sample_ch = (use_hrtf && (b < 4)) ? (b >> 1) : (b % channels);
-        for (int i = 0; i < NUM_SAMPLES_PER_FRAME; i++) {
-            mixbins[bin[b]][i] += g * samples[i][sample_ch];
+        if (is_3d && !use_hrtf && (b < 4)) {
+            continue;
+        }
+        unsigned int headroom = d->vp.submix_headroom[bin[b]] & 0x7u;
+        float hr = (float)(1u << headroom);
+        float g = ea_value * attenuate(vol[b]) / hr;
+        if (use_hrtf && (b < 4)) {
+            unsigned int ear = (unsigned int)(b >> 1);
+            for (int i = 0; i < NUM_SAMPLES_PER_FRAME; i++) {
+                mixbins[bin[b]][i] += g * hrtf_ears[i][ear];
+            }
+        } else {
+            unsigned int sample_ch = (unsigned int)(b % channels);
+            for (int i = 0; i < NUM_SAMPLES_PER_FRAME; i++) {
+                mixbins[bin[b]][i] += g * samples[i][sample_ch];
+            }
         }
     }
 
@@ -1551,16 +1581,18 @@ static void voice_process(MCPXAPUState *d,
             g_dbg_voice_monitor >= 0 && g_dbg_voice_monitor == v;
         float g = 0.0f;
         for (int b = 0; b < 8; b++) {
-            if (bin[b] == mp_bin && !debug_isolation) {
+            if ((bin[b] == mp_bin && !debug_isolation) ||
+                (is_3d && !use_hrtf && (b < 4))) {
                 continue;
             }
-            float hr = 1 << d->vp.submix_headroom[bin[b]];
+            unsigned int headroom = d->vp.submix_headroom[bin[b]] & 0x7u;
+            float hr = (float)(1u << headroom);
             g = fmax(g, attenuate(vol[b]) / hr);
         }
         g *= ea_value;
         for (int i = 0; i < NUM_SAMPLES_PER_FRAME; i++) {
-            sample_buf[i][0] += g*samples[i][0];
-            sample_buf[i][1] += g*samples[i][1];
+            sample_buf[i][0] += g * (use_hrtf ? hrtf_ears[i][0] : samples[i][0]);
+            sample_buf[i][1] += g * (use_hrtf ? hrtf_ears[i][1] : samples[i][1]);
         }
     }
 }
@@ -1587,13 +1619,13 @@ static void get_voice_bin_src_dst(MCPXAPUState *d, int v, bool allow_3d,
 
     bool stereo = voice_get_mask(d, v, NV_PAVS_VOICE_CFG_FMT,
                                  NV_PAVS_VOICE_CFG_FMT_STEREO);
+    bool is_3d = allow_3d && (v < MCPX_HW_MAX_3D_VOICES) && !stereo;
     uint16_t hrtf_handle = HRTF_NULL_HANDLE;
-    if (allow_3d && v < MCPX_HW_MAX_3D_VOICES) {
+    if (is_3d) {
         hrtf_handle = voice_get_mask(d, v, NV_PAVS_VOICE_CFG_HRTF_TARGET,
                                      NV_PAVS_VOICE_CFG_HRTF_TARGET_HANDLE);
     }
-    bool use_hrtf = allow_3d && (v < MCPX_HW_MAX_3D_VOICES) && !stereo &&
-                    (hrtf_handle != HRTF_NULL_HANDLE);
+    bool use_hrtf = is_3d && (hrtf_handle != HRTF_NULL_HANDLE);
 
     int bin[8];
     if (use_hrtf) {
@@ -1621,6 +1653,9 @@ static void get_voice_bin_src_dst(MCPXAPUState *d, int v, bool allow_3d,
                             NV_PAVS_VOICE_CFG_FMT_V7BIN);
 
     for (int i = 0; i < 8; i++) {
+        if (is_3d && !use_hrtf && (i < 4)) {
+            continue;
+        }
         dst_v |= 1 << bin[i];
     }
 
@@ -1905,6 +1940,12 @@ void mcpx_apu_vp_frame(MCPXAPUState *d, float mixbins[NUM_MIXBINS][NUM_SAMPLES_P
         }
     }
     voice_work_dispatch(d, mixbins);
+
+    for (int b = 0; b < NUM_MIXBINS; b++) {
+        for (int s = 0; s < NUM_SAMPLES_PER_FRAME; s++) {
+            mixbins[b][s] = clampf(mixbins[b][s], -1.0f, 1.0f);
+        }
+    }
 
     if (d->monitor.point == MCPX_APU_DEBUG_MON_VP) {
         /* Mix all voices together to hear any audible voice */
